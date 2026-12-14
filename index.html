@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Frost Kit — ледяной стимпанк, демо</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #b9c5d4; overflow: hidden; font: 13px/1.4 system-ui, sans-serif; }
+  #hud { position: fixed; z-index: 10; top: 10px; left: 10px; background: rgba(20,24,30,.8); color: #e8edf3; padding: 8px 12px; border-radius: 6px; }
+  #hud button { margin-right: 6px; }
+  #hud button.on { background: #f0b45a; }
+  .tag { color: #1d2430; background: rgba(255,255,255,.82); padding: 1px 6px; border-radius: 4px; font: 11px/1.3 system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+  .tag.night { color: #e8edf3; background: rgba(15,20,30,.75); }
+  .group { color: #fff; background: rgba(30,40,55,.85); padding: 3px 10px; border-radius: 5px; font: 600 14px/1.3 system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="stat">Загрузка…</div>
+  <button id="toScene" class="on">Сцена</button>
+  <button id="toMap">Карта объектов</button>
+  <button id="night">День/ночь</button>
+  <button id="labels">Подписи</button>
+  <a href="./viewer.html" style="color:#f0b45a;margin-left:4px">все модели →</a>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const DAY = { bg: 0xb9c5d4, hemi: 1.1, sun: 2.0, sunColor: 0xfff1e0, bloom: 0.3, lamps: 0 };
+const NIGHT = { bg: 0x0b1220, hemi: 0.22, sun: 0.3, sunColor: 0x8fa8ff, bloom: 1.0, lamps: 1 };
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(DAY.bg);
+scene.fog = new THREE.Fog(DAY.bg, 130, 330);
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.5, 900);
+camera.position.set(-55, 70, 85);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, -4);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.45;
+
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x4a5566, DAY.hemi);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(DAY.sunColor, DAY.sun);
+sun.position.set(-45, 60, 35);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -95, right: 95, top: 95, bottom: -95, far: 280 });
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), DAY.bloom, 0.45, 0.85);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const loader = new GLTFLoader();
+const cache = new Map();
+function load(name) {
+  if (!cache.has(name)) cache.set(name, loader.loadAsync(`./models/${name}.glb`).then((g) => {
+    g.scene.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+    return g.scene;
+  }));
+  return cache.get(name);
+}
+
+// --- terrain and height lookup -------------------------------------------
+const terrain = await load('terrain_valley');
+scene.add(terrain);
+terrain.updateMatrixWorld(true);
+const ray = new THREE.Raycaster();
+const DOWN = new THREE.Vector3(0, -1, 0);
+function groundY(x, z) {
+  ray.set(new THREE.Vector3(x, 200, z), DOWN);
+  const hit = ray.intersectObject(terrain, true)[0];
+  return hit ? hit.point.y : 0;
+}
+
+let placed = 0;
+const lampSpots = [];
+async function put(name, x, z, rotDeg = 0, opts = {}) {
+  const src = await load(name);
+  const o = src.clone();
+  const y = opts.y ?? groundY(x, z) - (opts.sink ?? 0.1);
+  o.position.set(x, y, z);
+  o.rotation.y = THREE.MathUtils.degToRad(rotDeg);
+  if (opts.scale) o.scale.setScalar(opts.scale);
+  scene.add(o);
+  placed++;
+  return o;
+}
+
+const jobs = [];
+const P = (...a) => jobs.push(put(...a));
+
+// --- the town on the plateau (streets, not a ring) -----------------------
+P('boiler_house', 0, -8, 0);
+P('workshop', -24, -10, 90);
+P('pressure_tank', -13, -20, 0);
+P('storage_shed', 22, -12, 0);
+P('heat_pylon', -8, 6, 0); P('heat_pylon', 12, 7, 0);
+for (let i = 0; i < 5; i++) {
+  const x = -26 + i * 11;
+  P(['cabin_small', 'cabin_long', 'cabin_tall', 'cabin_small', 'cabin_long'][i], x, 15 + (i % 2) * 2, 180 + (i % 2 ? 90 : 0));
+  P(['cabin_tall', 'cabin_small', 'cabin_long', 'cabin_small', 'cabin_tall'][i], x + 3, 27 + (i % 2), (i % 2) * 90);
+}
+// steam heating main along the street, with a valve station in the middle
+for (let i = 0; i < 12; i++) P(i === 6 ? 'steam_main_junction' : 'steam_main_straight_4m', -26 + i * 4, 9, 0);
+// rail spur from the east into the yard, loco and carts on it
+for (let i = 0; i < 10; i++) P('rail_straight_4m', 4 + i * 4, -24, 0, { sink: 0.02 });
+P('rail_buffer_stop', 4, -24, 180, { sink: 0.02 });
+P('steam_locomotive', 26, -24, 0, { y: groundY(26, -24) + 0.05 });
+P('ore_cart', 17, -24, 0, { y: groundY(17, -24) + 0.05 }); P('ore_cart', 13.5, -24, 0, { y: groundY(13.5, -24) + 0.05 });
+P('coal_pile', 9, -30, 30); P('coal_pile', -4, -27, 0);
+// headframe at the foot of the north slope, near the cave
+P('drill_rig', -30, -30, 20);
+P('watchtower', 34, 20, 0);
+P('signpost', -6, 3, 30);
+for (const [x, z] of [[-20, 5], [-4, 12], [6, 21], [18, 12], [26, 3], [-14, 21]]) { P('street_lamp', x, z, 90); lampSpots.push([x + 0.7, z]); }
+for (const [x, z] of [[2, 4], [-18, -2], [30, -18]]) { P('brazier', x, z); lampSpots.push([x, z]); }
+for (const [x, z, n] of [[24, -6, 'barrel'], [25, -5, 'barrel'], [26, -7, 'crate_stack'], [-20, -18, 'crate_stack'], [-19, -16, 'barrel']]) P(n, x, z, Math.random() * 90);
+P('steam_walker', -12, -36, 160);
+
+// --- cave hill on the north slope, mouth facing the town ---------------
+// the cave floor must meet the ground at the mouth (6.7 m in front of the hill's pivot)
+const CAVE = { x: 2, z: -50, mouth: 6.7 };
+jobs.push(put('hill_cave', CAVE.x, CAVE.z, 0, { y: groundY(CAVE.x, CAVE.z + CAVE.mouth) - 0.05 }).then(carveTunnel));
+// the valley wall rises inside the hill: push terrain under the tunnel below the cave floor
+function carveTunnel(cave) {
+  cave.updateMatrixWorld(true);
+  const inv = cave.matrixWorld.clone().invert();
+  const v = new THREE.Vector3();
+  terrain.traverse((m) => {
+    if (!m.isMesh) return;
+    const pos = m.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).applyMatrix4(inv);
+      // whole hill footprint in cave space (26 x 17 m, mouth at z = 6.7): the hill shell hides the cut,
+      // and no terrain triangle can reach up into the tunnel from outside it
+      if (Math.abs(v.x) < 11 && v.z < 6.9 && v.z > -9 && v.y > -0.7) {
+        v.y = -0.7;
+        v.applyMatrix4(cave.matrixWorld).applyMatrix4(m.matrixWorld.clone().invert());
+        pos.setXYZ(i, v.x, v.y, v.z);
+      }
+    }
+    pos.needsUpdate = true;
+    m.geometry.computeVertexNormals();
+    m.geometry.computeBoundingSphere();
+  });
+}
+P('ice_rocks', -10, -40, 20); P('ice_rocks', 14, -41, 140);
+P('hill_snow', 46, -30, 40, { sink: 0.6 }); P('hill_snow', -50, 20, 110, { sink: 0.6 });
+
+// --- forest on the valley walls ----------------------------------------
+const rand = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+const patches = ['forest_patch_large', 'forest_patch_medium', 'forest_patch_small'];
+for (let i = 0; i < 16; i++) {
+  const a = (i / 16) * Math.PI * 2 + rand() * 0.25;
+  if (Math.abs(Math.atan2(Math.sin(a + Math.PI / 2), Math.cos(a + Math.PI / 2))) < 0.35) continue; // keep the cave in view
+  const r = 46 + rand() * 14;
+  P(patches[i % 3], Math.cos(a) * r, Math.sin(a) * r, rand() * 360, { sink: 0.4 });
+}
+const singles = ['pine_tall', 'pine_small', 'pine_medium', 'pine_laden', 'pine_slim', 'dead_tree'];
+for (let i = 0; i < 70; i++) {
+  const a = rand() * Math.PI * 2, r = 36 + rand() * 30;
+  const x = Math.cos(a) * r, z = Math.sin(a) * r;
+  if (Math.hypot(x - 2, z + 50) < 16) continue;   // not on the cave hill
+  P(singles[Math.floor(rand() * singles.length)], x, z, rand() * 360, { scale: 0.8 + rand() * 0.5, sink: 0.2 });
+}
+P('airship_small', 10, -10, 35, { y: 30 });
+
+await Promise.all(jobs);
+
+// warm point lights for night (few, cheap)
+const lamps = [];
+for (const [x, z, h, I] of [...lampSpots.map(([x, z]) => [x, z, 3.2, 14]), [0, -3, 3, 40], [7, -8, 24, 60], [-1, 6, 2, 18], [12, 9, 3, 18], [2, -42, 2, 10]]) {
+  const l = new THREE.PointLight(0xffa050, 0, 22, 2);
+  l.position.set(x, groundY(x, z) + h, z);
+  l.userData.I = I;
+  scene.add(l); lamps.push(l);
+}
+
+const sceneTris = countTris(scene);
+
+// --- object map: every kit asset on its own pad east of the valley ------
+const MAP_GROUPS = [
+  ['Постройки', ['boiler_house', 'workshop', 'storage_shed', 'drill_rig', 'watchtower', 'cabin_small', 'cabin_long', 'cabin_tall']],
+  ['Пар и тепло', ['heat_pylon', 'pressure_tank', 'steam_main_straight_4m', 'steam_main_corner', 'steam_main_junction', 'street_lamp', 'brazier']],
+  ['Транспорт', ['steam_locomotive', 'ore_cart', 'rail_straight_4m', 'rail_curve_r10_22deg', 'rail_buffer_stop', 'steam_walker', 'airship_small']],
+  ['Мелочи', ['barrel', 'crate_stack', 'signpost', 'coal_pile', 'snow_drift', 'ice_rocks']],
+  ['Деревья', ['pine_tall', 'pine_medium', 'pine_small', 'pine_laden', 'pine_slim', 'dead_tree']],
+  ['Рельеф и лес', ['hill_snow', 'hill_cave', 'forest_patch_small', 'forest_patch_medium', 'forest_patch_large']],
+];
+const MAP_X = 100, GAP = 5;
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(innerWidth, innerHeight);
+Object.assign(labelRenderer.domElement.style, { position: 'fixed', top: '0', left: '0', pointerEvents: 'none' });
+document.body.appendChild(labelRenderer.domElement);
+const mapRoot = new THREE.Group();
+scene.add(mapRoot);
+const tags = [];
+function tag(text, cls, x, y, z) {
+  const el = document.createElement('div'); el.className = cls; el.textContent = text;
+  const o = new CSS2DObject(el); o.position.set(x, y, z); mapRoot.add(o); tags.push(el); return o;
+}
+let rowZ = -70, mapW = 0;
+const mapItems = [];
+for (const [title, names] of MAP_GROUPS) {
+  const models = await Promise.all(names.map(load));
+  const boxes = models.map((m) => new THREE.Box3().setFromObject(m));
+  const depth = Math.max(8, ...boxes.map((b) => b.max.z - b.min.z));
+  tag(title, 'group', MAP_X - 4, 0.5, rowZ + depth / 2).center.set(1, 0.5);
+  let x = MAP_X;
+  models.forEach((m, i) => {
+    const b = boxes[i], o = m.clone();
+    const cell = Math.max(b.max.x - b.min.x, 12);       // room for the caption under small props
+    o.position.set(x + cell / 2 - (b.min.x + b.max.x) / 2, names[i] === 'airship_small' ? 6 : 0, rowZ + depth / 2 - (b.min.z + b.max.z) / 2);
+    mapRoot.add(o);
+    // every other caption drops a line lower so long file names never collide
+    tag(names[i], 'tag', x + cell / 2, 0, rowZ + depth / 2 + (b.max.z - b.min.z) / 2 + 1.6 + (i % 2) * 3.2);
+    mapItems.push(names[i]);
+    x += cell + GAP;
+  });
+  mapW = Math.max(mapW, x - MAP_X);
+  rowZ += depth + 12;
+}
+const mapD = rowZ + 70;
+const pad = new THREE.Mesh(new THREE.PlaneGeometry(mapW + 30, mapD + 12), new THREE.MeshStandardMaterial({ color: 0xe3e9f1, roughness: 0.95 }));
+pad.rotation.x = -Math.PI / 2;
+pad.position.set(MAP_X - 16 + (mapW + 30) / 2, 0.01, -70 + mapD / 2 - 6);
+pad.receiveShadow = true;
+mapRoot.add(pad);
+// frame the whole map (group titles included) for the current window shape
+function mapView() {
+  const w = mapW + 50, d = mapD + 8;
+  const target = new THREE.Vector3(MAP_X - 26 + w / 2, 0, -70 + mapD / 2);
+  const half = THREE.MathUtils.degToRad(camera.fov / 2);
+  const dist = (Math.max(w / camera.aspect, d) / 2) / Math.tan(half) * 1.08;
+  const dir = new THREE.Vector3(0, 1, 0.38).normalize();
+  return { target, pos: target.clone().addScaledVector(dir, dist), fog: [dist * 0.9, dist * 2.2] };
+}
+const SCENE_VIEW = { target: controls.target.clone(), pos: camera.position.clone(), fog: [scene.fog.near, scene.fog.far] };
+
+// sun and its shadow box follow whatever the camera looks at
+scene.add(sun.target);
+const SUN_OFFSET = sun.position.clone();
+
+const stat = document.getElementById('stat');
+stat.textContent = `Сцена: ${placed} объектов, ${Math.round(sceneTris).toLocaleString('ru')} тр. · Карта: ${mapItems.length} ассетов`;
+window.__demo = { placed, tris: sceneTris, mapItems, scene, renderer, camera, controls };
+
+function applyMood(m) {
+  scene.background.set(m.bg); scene.fog.color.set(m.bg);
+  hemi.intensity = m.hemi; sun.intensity = m.sun; sun.color.set(m.sunColor); bloom.strength = m.bloom;
+  for (const l of lamps) l.intensity = l.userData.I * m.lamps;
+  pad.material.color.set(m === NIGHT ? 0x8090a8 : 0xe3e9f1);
+  for (const el of tags) if (el.className !== 'group') el.className = m === NIGHT ? 'tag night' : 'tag';
+}
+let night = false;
+document.getElementById('night').onclick = () => { night = !night; applyMood(night ? NIGHT : DAY); };
+let labelsOn = true;
+const labelsBtn = document.getElementById('labels');
+labelsBtn.classList.add('on');
+let onMap = false;
+// captions belong to the map only; in the scene view they would float over the town
+function syncLabels() { labelRenderer.domElement.style.display = labelsOn && onMap ? '' : 'none'; }
+labelsBtn.onclick = () => { labelsOn = !labelsOn; labelsBtn.classList.toggle('on', labelsOn); syncLabels(); };
+syncLabels();
+
+// camera flight between the scene and the map
+let flight = null;
+function flyTo(view, btn) {
+  flight = { t: 0, p0: camera.position.clone(), t0: controls.target.clone(), f0: [scene.fog.near, scene.fog.far], view };
+  for (const id of ['toScene', 'toMap']) document.getElementById(id).classList.toggle('on', id === btn);
+  onMap = btn === 'toMap'; syncLabels();
+}
+document.getElementById('toScene').onclick = () => flyTo(SCENE_VIEW, 'toScene');
+document.getElementById('toMap').onclick = () => flyTo(mapView(), 'toMap');
+
+function countTris(root) {
+  let t = 0;
+  root.traverse((o) => { if (o.isMesh) t += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; });
+  return t;
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  labelRenderer.setSize(innerWidth, innerHeight);
+});
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (flight) {
+    flight.t = Math.min(1, flight.t + dt / 1.4);
+    const k = flight.t * flight.t * (3 - 2 * flight.t);
+    camera.position.lerpVectors(flight.p0, flight.view.pos, k);
+    controls.target.lerpVectors(flight.t0, flight.view.target, k);
+    scene.fog.near = THREE.MathUtils.lerp(flight.f0[0], flight.view.fog[0], k);
+    scene.fog.far = THREE.MathUtils.lerp(flight.f0[1], flight.view.fog[1], k);
+    if (flight.t === 1) flight = null;
+  }
+  controls.update();
+  sun.target.position.copy(controls.target);
+  sun.position.copy(controls.target).add(SUN_OFFSET);
+  composer.render();
+  labelRenderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
